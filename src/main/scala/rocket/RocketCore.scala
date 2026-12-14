@@ -141,6 +141,7 @@ trait HasRocketCoreIO extends HasRocketCoreParameters {
     val interrupts = Input(new CoreInterrupts(tileParams.asInstanceOf[RocketTileParams].beuAddr.isDefined))
     val imem  = new FrontendIO
     val dmem = new HellaCacheIO
+    val dmemPC = Output(Valid(UInt(vaddrBitsExtended.W))) // PC of the D$ request that fires this cycle (prefetcher training)
     val ptw = Flipped(new DatapathPTWIO())
     val fpu = Flipped(new FPUCoreIO())
     val rocc = Flipped(new RoCCCoreIO(nTotalRoCCCSRs))
@@ -1158,6 +1159,8 @@ class Rocket(tile: RocketTile)(implicit p: Parameters) extends CoreModule()(p)
 
 
   io.dmem.req.valid     := ex_reg_valid && ex_ctrl.mem
+  io.dmemPC.valid       := io.dmem.req.fire
+  io.dmemPC.bits        := ex_reg_pc
   val ex_dcache_tag = Cat(ex_waddr, ex_ctrl.fp)
   require(coreParams.dcacheReqTagBits >= ex_dcache_tag.getWidth)
   io.dmem.req.bits.tag  := ex_dcache_tag

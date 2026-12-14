@@ -236,6 +236,14 @@ class HellaCacheBundle(implicit p: Parameters) extends CoreBundle()(p) {
   val tlb_port = new DCacheTLBPort
 }
 
+/** Implemented by an L1D (or a wrapper around it, e.g. a prefetcher wrapper) that wants the PC
+  * of the core load/store presented to the D$. corePC.valid is high in the cycle the core's
+  * request fires (io.cpu.req), and bits holds that instruction's PC. Tiles whose core can supply
+  * it drive this port; otherwise it is tied off (valid = false). */
+trait HasCorePCHint { this: HellaCacheModule =>
+  val corePC: Valid[UInt]
+}
+
 class HellaCacheModule(outer: HellaCache) extends LazyModuleImp(outer)
     with HasL1HellaCacheParameters {
   implicit val edge: TLEdgeOut = outer.node.edges.out(0)
