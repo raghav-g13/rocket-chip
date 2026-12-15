@@ -330,6 +330,7 @@ class TLB(instruction: Boolean, lgMaxSize: Int, cfg: TLBConfig)(implicit edge: T
     val kill = Input(Bool())
   })
   io.ptw.customCSRs := DontCare
+  io.ptw.customCSRs.csrs.foreach { c => c.stall := false.B; c.set := false.B }
 
   val pageGranularityPMPs = pmpGranularity >= (1 << pgIdxBits)
   val vpn = io.req.bits.vaddr(vaddrBits-1, pgIdxBits)
@@ -344,7 +345,16 @@ class TLB(instruction: Boolean, lgMaxSize: Int, cfg: TLBConfig)(implicit edge: T
     * If PMP granularity is less than page size, thus need additional "special" entry manage PMP.
     */
   val special_entry = (!pageGranularityPMPs).option(Reg(new TLBEntry(1, true, false)))
-  def ordinary_entries = sectored_entries(memIdx) ++ superpage_entries
+  // ITLB128x8: select payloads one-hot; tag comparisons below run beside set decode, not after a row mux.
+  val sectored_lookup = if (instruction && cfg.nSets > 1) {
+    val setSelect = UIntToOH(memIdx, cfg.nSets)
+    val ways = Wire(chiselTypeOf(sectored_entries.head))
+    for (w <- 0 until ways.size) {
+      ways(w) := Mux1H(setSelect, sectored_entries.map(_(w)))
+    }
+    ways
+  } else sectored_entries(memIdx)
+  def ordinary_entries = sectored_lookup ++ superpage_entries
   def all_entries = ordinary_entries ++ special_entry
   def all_real_entries = sectored_entries.flatten ++ superpage_entries ++ special_entry
 
@@ -435,9 +445,19 @@ class TLB(instruction: Boolean, lgMaxSize: Int, cfg: TLBConfig)(implicit edge: T
   val prot_eff = pma.io.resp.eff
 
   // hit check
-  val sector_hits = sectored_entries(memIdx).map(_.sectorHit(vpn, priv_v))
+  val parallelSetHit = instruction && cfg.nSets > 1 && cfg.nSectors == 1
+  val sector_hits = if (parallelSetHit) {
+    val setSelect = UIntToOH(memIdx, cfg.nSets)
+    (0 until sectored_entries.head.size).map { w =>
+      VecInit((0 until cfg.nSets).map(s =>
+        setSelect(s) && sectored_entries(s)(w).sectorHit(vpn, priv_v))).asUInt.orR
+    }
+  } else sectored_lookup.map(_.sectorHit(vpn, priv_v))
   val superpage_hits = superpage_entries.map(_.hit(vpn, priv_v))
-  val hitsVec = all_entries.map(vm_enabled && _.hit(vpn, priv_v))
+  val hitsVec = if (parallelSetHit)
+    sector_hits.map(vm_enabled && _) ++
+      (superpage_entries ++ special_entry).map(vm_enabled && _.hit(vpn, priv_v))
+  else all_entries.map(vm_enabled && _.hit(vpn, priv_v))
   val real_hits = hitsVec.asUInt
   val hits = Cat(!vm_enabled, real_hits)
 
@@ -475,7 +495,7 @@ class TLB(instruction: Boolean, lgMaxSize: Int, cfg: TLBConfig)(implicit edge: T
       special_entry.foreach(_.insert(r_refill_tag, refill_v, io.ptw.resp.bits.level, newEntry))
     }.elsewhen (io.ptw.resp.bits.level < (pgLevels-1).U) {
       val waddr = Mux(r_superpage_hit.valid && usingHypervisor.B, r_superpage_hit.bits, r_superpage_repl_addr)
-      for ((e, i) <- superpage_entries.zipWithIndex) when (r_superpage_repl_addr === i.U) {
+      for ((e, i) <- superpage_entries.zipWithIndex) when (waddr === i.U) {
         e.insert(r_refill_tag, refill_v, io.ptw.resp.bits.level, newEntry)
         when (invalidate_refill) { e.invalidate() }
       }
@@ -683,7 +703,7 @@ class TLB(instruction: Boolean, lgMaxSize: Int, cfg: TLBConfig)(implicit edge: T
       r_vstage1_en := vstage1_en
       r_stage2_en := stage2_en
       r_superpage_repl_addr := replacementEntry(superpage_entries, superpage_plru.way)
-      r_sectored_repl_addr := replacementEntry(sectored_entries(memIdx), sectored_plru.way(memIdx))
+      r_sectored_repl_addr := replacementEntry(sectored_lookup, sectored_plru.way(memIdx))
       r_sectored_hit.valid := sector_hits.orR
       r_sectored_hit.bits := OHToUInt(sector_hits)
       r_superpage_hit.valid := superpage_hits.orR
